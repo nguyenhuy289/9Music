@@ -51,8 +51,12 @@ Start-Sleep 30; Chup '1-link'; Tinh
 Chup '2-tim'; Tinh
 
 '== 3. Bấm một kết quả =='
-Bam 160 330; Start-Sleep 15
-[W.U]::SetCursorPos(1500, 900) | Out-Null; Chup '3-chon'; Tinh
+Bam 160 330; Start-Sleep 8
+[W.U]::SetCursorPos(1500, 900) | Out-Null; Start-Sleep 1; Chup '3-chon'; Tinh
+
+'== 3b. Bấm tiếp bài khác =='
+Bam 160 560; Start-Sleep 8
+[W.U]::SetCursorPos(1500, 900) | Out-Null; Start-Sleep 1; Chup '3b-chon-tiep'
 
 '== 4. Thu nhỏ, mở lại, đóng =='
 $sh = New-Object -ComObject Shell.Application; $sh.MinimizeAll(); Start-Sleep 2; Chup '4-thu-nho'; $sh.UndoMinimizeAll(); Start-Sleep 2; Chup '5-mo-lai'

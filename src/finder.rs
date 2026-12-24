@@ -40,11 +40,21 @@ pub fn url(q: &str, long: bool) -> String {
     format!("https://www.youtube.com/results?search_query={}{sp}", api::enc(q))
 }
 
+/// Rời trang video để về danh sách. YouTube chuyển trang bằng script: quay lại khi nó chưa chuyển xong
+/// thì địa chỉ đổi mà hình vẫn kẹt, nên phải chờ nó báo xong. Trong lúc chờ thì dừng video để không chồng tiếng.
+const LEAVE: &str = "(()=>{const s=setInterval(()=>document.querySelectorAll('video').forEach(v=>v.pause()),100);let n=0;\
+    const go=()=>{if(n++)return;history.back();setTimeout(()=>clearInterval(s),1500)};\
+    document.addEventListener('yt-navigate-finish',()=>setTimeout(go,50),{once:true});setTimeout(go,2500)})()";
+/// Đã về địa chỉ danh sách mà trang video vẫn còn hiện.
+const STUCK: &str = "(()=>{const w=document.querySelector('ytd-watch-flexy');return !!(w&&!w.hidden&&w.offsetParent)})()";
+
 pub fn start(profile: PathBuf, on: impl Fn(Ev) + Send + 'static) -> Finder {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         let (mut id, mut lost, mut tick) = (String::new(), 0, 0u32);
         let mut held: Option<(String, Instant)> = None;
+        // Trang danh sách gần nhất, và lúc cần kiểm tra xem đã về hẳn chưa.
+        let (mut home, mut check) = (String::new(), None::<Instant>);
         let mut next: Option<Cmd> = None;
         loop {
             match rx.try_recv() {
@@ -69,16 +79,31 @@ pub fn start(profile: PathBuf, on: impl Fn(Ev) + Send + 'static) -> Finder {
                         Some(Cmd::Go(u)) => drop(ws("Page.navigate", json!({ "url": u }))),
                         Some(Cmd::Back) => drop(ws("Runtime.evaluate", json!({ "expression": "history.back()" }))),
                         None => match api::video_id(u) {
-                            None => held = None,
+                            None => {
+                                if home != *u {
+                                    home = u.clone();
+                                }
+                                if held.take().is_some() {
+                                    check = Some(Instant::now());
+                                }
+                                if check.is_some_and(|c| c.elapsed() > Duration::from_millis(1200)) {
+                                    check = None;
+                                    let r = ws("Runtime.evaluate", json!({ "expression": STUCK, "returnByValue": true }));
+                                    if r.is_ok_and(|r| r["result"]["value"] == true) {
+                                        let _ = ws("Page.navigate", json!({ "url": home }));
+                                    }
+                                }
+                            }
                             Some(v) => {
                                 let fresh = held.as_ref().is_none_or(|h| h.0 != v);
-                                if fresh || held.as_ref().is_some_and(|h| h.1.elapsed() > Duration::from_secs(3)) {
-                                    // Quay về danh sách ngay để video không phát chồng tiếng với khung nhạc.
-                                    let _ = ws("Runtime.evaluate", json!({ "expression": "history.back()" }));
+                                if fresh {
+                                    let _ = ws("Runtime.evaluate", json!({ "expression": LEAVE }));
                                     held = Some((v.clone(), Instant::now()));
-                                    if fresh {
-                                        on(Ev::Pick(v));
-                                    }
+                                    on(Ev::Pick(v));
+                                } else if held.as_ref().is_some_and(|h| h.1.elapsed() > Duration::from_secs(6)) && !home.is_empty() {
+                                    // Quá lâu vẫn chưa về thì mở lại hẳn trang danh sách.
+                                    let _ = ws("Page.navigate", json!({ "url": home }));
+                                    held = Some((v, Instant::now()));
                                 }
                             }
                         },

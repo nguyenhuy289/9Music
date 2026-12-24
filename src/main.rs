@@ -1681,7 +1681,10 @@ impl App {
         let more = if self.now.is_some() { self.queue.len() } else { self.store.recent.len() } > 1;
         let foot = if self.need_brave || self.front().is_some() && (more || self.err.is_some()) { s.y1 } else { v.y1 + self.px(118.0) };
         self.card(Rect { y1: foot, ..s }, 18.0, CARD);
+        // Trình phát đã phủ lên thì lót đen, kẻo màu thumbnail lộ ra ở bốn góc bo.
+        let covered = self.browser.as_ref().is_some_and(|b| b.view.shown());
         match self.front() {
+            Some(_) if covered => self.card(v, 12.0, [0, 0, 0]),
             Some(i) => self.picture(&i.id, v, 12.0, &s),
             None => self.cover(MOODS[3].2, v, 12.0, &s),
         }
