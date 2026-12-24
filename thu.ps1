@@ -1,7 +1,8 @@
 ﻿$ErrorActionPreference='Continue'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 choco install brave -y --no-progress | Select-Object -Last 1
-$b="$env:ProgramFiles\BraveSoftware\Brave-Browser\Application\brave.exe"
+$b=$null; for($i=0;$i -lt 30 -and !$b;$i++){ $b=@("$env:ProgramFiles","${env:ProgramFiles(x86)}","$env:LOCALAPPDATA") | ForEach-Object { "$_\BraveSoftware\Brave-Browser\Application\brave.exe" } | Where-Object { Test-Path $_ } | Select-Object -First 1; if(!$b){Start-Sleep 2} }
+"Brave: $b"
 $only='MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE *.youtube.com, EXCLUDE youtube.com, EXCLUDE youtu.be, EXCLUDE *.youtube-nocookie.com, EXCLUDE *.ytimg.com, EXCLUDE *.googlevideo.com, EXCLUDE *.ggpht.com, EXCLUDE *.googleusercontent.com, EXCLUDE *.gstatic.com, EXCLUDE *.googleapis.com, EXCLUDE accounts.google.com, EXCLUDE accounts.youtube.com, EXCLUDE www.google.com, EXCLUDE *.doubleclick.net, EXCLUDE *.googlesyndication.com, EXCLUDE *.googleadservices.com, EXCLUDE adservice.google.com, EXCLUDE *.2mdn.net, EXCLUDE *.brave.com, EXCLUDE *.bravesoftware.com'
 $cu='--no-first-run --no-default-browser-check --disable-sync --hide-crash-restore-bubble --autoplay-policy=no-user-gesture-required --disable-backgrounding-occluded-windows --window-size=600,400 --window-position=0,0'
 $f1='--disable-features=CalculateNativeWinOcclusion,RemoveRedirectionBitmap'
