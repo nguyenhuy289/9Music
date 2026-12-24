@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 pub enum Ev {
     /// Khổ trong của trang và tỉ lệ điểm ảnh, để app cắt đúng thanh tiêu đề.
     Size(f64, f64, f64),
-    /// Người dùng bấm một video; trang đã được đưa về lại danh sách kết quả.
-    Pick(String),
+    /// Người dùng bấm một video: mã, tên bài, tên kênh (tên có thể rỗng).
+    Pick(String, String, String),
     /// Khung tìm kiếm đã đóng.
     Gone,
 }
@@ -43,13 +43,13 @@ pub fn url(q: &str, long: bool) -> String {
 /// Chạy trong trang danh sách: bấm một video thì ghi lại mã thay vì mở trang xem, nên danh sách đứng yên,
 /// không tốn thêm một trang nặng và không phát chồng tiếng. Mục quảng cáo thì để nguyên cho YouTube xử lý.
 /// Trả về khổ trang và mã vừa bấm.
-const WATCH: &str = r#"(()=>{if(!window.__m9){window.__m9=1;window.__pick='';addEventListener('click',e=>{
+const WATCH: &str = r#"(()=>{if(!window.__m9){window.__m9=1;window.__pick=null;addEventListener('click',e=>{
 if(e.button||e.ctrlKey||e.shiftKey||e.metaKey)return;const p=e.composedPath().filter(n=>n.tagName),has=t=>p.find(n=>t.includes(n.tagName));
 if(has(['YTD-AD-SLOT-RENDERER','YTD-MENU-RENDERER','BUTTON','INPUT']))return;
-const a=has(['A'])||has(['YTD-VIDEO-RENDERER'])?.querySelector('a#thumbnail');if(!a||!a.href)return;const u=new URL(a.href);
+const r=has(['YTD-VIDEO-RENDERER']),t=q=>(r?.querySelector(q)?.textContent||'').trim();const a=has(['A'])||r?.querySelector('a#thumbnail');if(!a||!a.href)return;const u=new URL(a.href);
 const m=/(^|\.)youtube\.com$/.test(u.hostname)&&(u.pathname=='/watch'?u.searchParams.get('v'):(u.pathname.match(/^\/shorts\/([\w-]{11})/)||[])[1]);
-if(m){e.preventDefault();e.stopImmediatePropagation();window.__pick=m}},true)}
-const k=window.__pick;window.__pick='';return [innerWidth,innerHeight,devicePixelRatio,k]})()"#;
+if(m){e.preventDefault();e.stopImmediatePropagation();window.__pick=[m,t('#video-title'),t('ytd-channel-name a')]}},true)}
+const k=window.__pick||[];window.__pick=null;return [innerWidth,innerHeight,devicePixelRatio,...k]})()"#;
 
 pub fn start(profile: PathBuf, on: impl Fn(Ev) + Send + 'static) -> Finder {
     let (tx, rx) = channel();
@@ -94,8 +94,9 @@ pub fn start(profile: PathBuf, on: impl Fn(Ev) + Send + 'static) -> Finder {
                                     if tick < 40 || tick % 5 == 0 {
                                         on(Ev::Size(f(0), f(1), f(2)));
                                     }
-                                    if let Some(v) = a.get(3).and_then(Value::as_str).filter(|v| api::valid(v)) {
-                                        on(Ev::Pick(v.into()));
+                                    let s = |i: usize| a.get(i).and_then(Value::as_str).unwrap_or("").to_string();
+                                    if api::valid(&s(3)) {
+                                        on(Ev::Pick(s(3), s(4), s(5)));
                                     }
                                 }
                             }
@@ -108,7 +109,7 @@ pub fn start(profile: PathBuf, on: impl Fn(Ev) + Send + 'static) -> Finder {
                                     }
                                     held = Some((v.clone(), Instant::now()));
                                     if fresh {
-                                        on(Ev::Pick(v));
+                                        on(Ev::Pick(v, String::new(), String::new()));
                                     }
                                 }
                             }

@@ -672,7 +672,7 @@ impl App {
             Hit::Search => {
                 let q = Self::text_of(self.edit);
                 if let Some(id) = api::video_id(&q) {
-                    self.play_id(id);
+                    self.play_id(id, String::new(), String::new());
                 } else if !q.is_empty() {
                     self.query = q;
                     self.search();
@@ -864,9 +864,9 @@ impl App {
                     return;
                 }
             }
-            Ev::Pick(id) => {
+            Ev::Pick(id, title, channel) => {
                 self.picked = Some(unsafe { GetTickCount64() });
-                self.play_id(id);
+                self.play_id(id, title, channel);
             }
             Ev::Gone => self.close_find(),
         }
@@ -874,9 +874,10 @@ impl App {
     }
 
     /// Phát một mã video vừa chọn hoặc vừa dán.
-    fn play_id(&mut self, id: String) {
+    fn play_id(&mut self, id: String, title: String, channel: String) {
         let known = self.store.recent.iter().chain(&self.store.fav).find(|i| i.id == id).cloned();
-        self.play(known.unwrap_or(Item { title: id.clone(), id, ..Default::default() }));
+        let title = if title.is_empty() { id.clone() } else { title };
+        self.play(known.unwrap_or(Item { title, channel, id, ..Default::default() }));
         // Nối tiếp bằng các bài đã nghe, để nút chuyển bài vẫn dùng được.
         self.queue = self.store.recent.clone();
     }
@@ -1333,7 +1334,7 @@ impl App {
 
     /// Tên tạm của link vừa dán, trước khi trình phát báo tên thật.
     fn untitled(&self) -> &'static str {
-        if self.need_brave { "Bài từ link vừa dán" } else { "Đang mở…" }
+        if self.need_brave { "Bài từ link vừa dán" } else if self.err.is_some() { "Bài vừa chọn" } else { "Đang mở…" }
     }
 
     fn front_tone(&self) -> (Rgb, Rgb) {
