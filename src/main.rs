@@ -14,7 +14,7 @@ mod util;
 
 use finder::{Cmd, Ev, Finder};
 use gfx::{round_rect, Canvas, Rect, Rgb};
-use player::{Browser, Remote, Report};
+use player::{Browser, Kind, Look, Remote, Report};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ptr::{null, null_mut};
@@ -151,7 +151,15 @@ struct App {
     drag: Option<Hit>,
     seek_at: u32,
     remote: Option<Remote>,
+    /// Brave phát nhạc.
     browser: Option<Browser>,
+    /// Brave tìm kiếm, chỉ chạy lúc cần.
+    web_view: Option<Browser>,
+    /// Lúc ra lệnh phát mà chưa thấy nhạc chạy, và đã thử mở lại chưa.
+    waiting: Option<u64>,
+    retried: bool,
+    /// Trạng thái gần nhất chính trình phát báo về.
+    heard: i32,
     edge_ok: bool,
     need_brave: bool,
     setup: Setup,
@@ -251,7 +259,7 @@ fn main() {
         let app = Box::new(App {
             hwnd: h, edit, key_edit, te: TextEngine::new(), cv: Canvas::new(1, 1), s, store, tab: 0,
             found: vec![], query: String::new(), searching: false, ask: 0, msg: String::new(), pending: None, finder: None, turn: 0, asked: 0, picked: None, scroll: 0, max_scroll: 0,
-            hits: vec![], hover: None, drag: None, seek_at: 0, remote, browser: None, edge_ok: false, need_brave: brave.is_none(), setup: Setup::Idle, ready: 0,
+            hits: vec![], hover: None, drag: None, seek_at: 0, remote, browser: None, web_view: None, waiting: None, retried: false, heard: -9, edge_ok: false, need_brave: brave.is_none(), setup: Setup::Idle, ready: 0,
             now: None, queue: vec![], st: -1, t: 0, d: 0, err: None, saved_at: 0, font: null_mut(), covers: HashMap::new(), back: Canvas::new(1, 1), back_key: (0, 0, BG), brave,
             want, thumbs: HashMap::new(), pics: HashMap::new(), frame: 0, boxed: None, blank: Some(0),
         });
@@ -377,10 +385,11 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             ShowWindow(h, SW_HIDE);
             let b = with(|a| {
                 a.save_progress();
-                a.browser.take()
+                (a.web_view.take(), a.browser.take())
             });
-            if let Some(b) = b.flatten() {
-                b.close();
+            if let Some((w, b)) = b {
+                w.into_iter().for_each(|w| w.close(1000));
+                b.into_iter().for_each(|b| b.close(2000));
             }
             DestroyWindow(h);
         }
@@ -389,7 +398,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             if let Some(mut a) = app {
                 a.save_progress();
                 if let Some(b) = a.browser.take() {
-                    b.close();
+                    b.close(2000);
                 }
             }
             PostQuitMessage(0);
@@ -508,7 +517,7 @@ impl App {
     }
     /// Đang mở khung tìm kiếm (kể cả lúc còn chờ tải).
     fn finding(&self) -> bool {
-        self.pending.is_some() || self.browser.as_ref().is_some_and(|b| b.find.is_some())
+        self.pending.is_some() || self.web_view.is_some()
     }
     /// Đưa trình phát theo đúng khung khi cửa sổ dời hoặc đổi cỡ.
     fn follow(&mut self) {
@@ -517,13 +526,11 @@ impl App {
         }
         let (v, w) = (self.on_screen(self.video()), self.on_screen(self.web()));
         let (d, e) = (self.px(24.0), self.px(28.0));
-        let playing = self.now.is_some();
         if let Some(b) = &mut self.browser {
-            b.view.on = playing;
-            b.view.place(v, d);
-            if let Some(f) = &mut b.find {
-                f.place(w, e);
-            }
+            b.pane.place(v, d);
+        }
+        if let Some(b) = &mut self.web_view {
+            b.pane.place(w, e);
         }
     }
 
@@ -711,9 +718,15 @@ impl App {
                 }
             }
             Hit::Play => match (&self.now, self.st) {
-                (Some(_), 1 | 3) => self.send("{\"op\":\"pause\"}".into()),
+                (Some(_), 1 | 3) => {
+                    self.waiting = None;
+                    self.send("{\"op\":\"pause\"}".into());
+                }
                 (Some(it), _) if self.browser.is_none() => self.play(it.clone()),
-                (Some(_), _) => self.send("{\"op\":\"play\"}".into()),
+                (Some(_), _) => {
+                    self.waiting = Some(unsafe { GetTickCount64() });
+                    self.send("{\"op\":\"play\"}".into());
+                }
                 (None, _) => {
                     // Chưa chọn gì thì nghe tiếp bài gần nhất.
                     if let Some(it) = self.store.recent.first().cloned() {
@@ -799,12 +812,13 @@ impl App {
 
     fn search_web(&mut self) {
         let url = finder::url(&self.query, self.store.long);
-        match (&self.finder, &self.browser) {
-            (Some(f), Some(b)) if b.find.is_some() => {
+        match &self.finder {
+            Some(f) if self.web_view.as_ref().is_some_and(|w| w.alive()) => {
                 f.send(Cmd::Go(url));
                 self.picked = None;
             }
             _ => {
+                self.close_find();
                 self.pending = Some(url);
                 self.open_pending();
             }
@@ -812,42 +826,41 @@ impl App {
         self.place();
     }
 
-    /// Mở khung tìm kiếm khi trình duyệt đã sẵn sàng; chưa thì mở trình duyệt trước.
+    /// Mở Brave tìm kiếm cho kết quả đang chờ. Máy chưa có Brave thì cứ để chờ, cài xong mở sau.
     fn open_pending(&mut self) {
         let Some(url) = self.pending.clone() else { return };
+        let Some(exe) = self.exe() else {
+            self.need_brave = true;
+            return;
+        };
         self.asked = unsafe { GetTickCount64() };
-        let frame = self.on_screen(self.web());
-        let round = self.px(28.0);
-        match &mut self.browser {
-            Some(b) if b.view.hwnd.is_null() => {}
-            Some(b) => {
-                if let Err(e) = b.open_find(&url, frame, round) {
-                    self.msg = e;
-                }
-                self.pending = None;
-                self.picked = None;
-                self.turn += 1;
-                let (turn, h) = (self.turn, self.hwnd as isize);
-                self.finder = Some(finder::start(player::profile(), move |e| {
-                    let p = Box::into_raw(Box::new(e));
-                    unsafe {
-                        if PostMessageW(h as HWND, WM_FINDER, turn as WPARAM, p as LPARAM) == 0 {
-                            drop(Box::from_raw(p));
-                        }
-                    }
-                }));
-                unsafe { SetTimer(self.hwnd, T_EMBED, 100, None) };
-            }
-            None => {
-                self.start_browser();
+        self.pending = None;
+        let frame = (self.on_screen(self.web()), self.px(28.0));
+        match Browser::launch(&exe, &url, self.hwnd, Kind::Find, self.store.soft, frame) {
+            Ok(b) => self.web_view = Some(b),
+            Err(e) => {
+                self.msg = e;
+                return;
             }
         }
+        self.turn += 1;
+        let (turn, h) = (self.turn, self.hwnd as isize);
+        self.finder = Some(finder::start(player::profile(Kind::Find), move |e| {
+            let p = Box::into_raw(Box::new(e));
+            unsafe {
+                if PostMessageW(h as HWND, WM_FINDER, turn as WPARAM, p as LPARAM) == 0 {
+                    drop(Box::from_raw(p));
+                }
+            }
+        }));
+        unsafe { SetTimer(self.hwnd, T_EMBED, 100, None) };
     }
 
     fn close_find(&mut self) {
         (self.finder, self.pending, self.picked) = (None, None, None);
-        if let Some(b) = &mut self.browser {
-            b.close_find();
+        if let Some(w) = self.web_view.take() {
+            // Không chờ: bỏ đối tượng này là cả nhóm tiến trình tìm kiếm tắt ngay.
+            w.close(0);
         }
     }
 
@@ -857,7 +870,7 @@ impl App {
         }
         match e {
             Ev::Size(w, h, dpr) => {
-                let Some(f) = self.browser.as_mut().and_then(|b| b.find.as_mut()) else { return };
+                let Some(f) = self.web_view.as_mut().map(|w| &mut w.pane) else { return };
                 let was = f.shown();
                 f.calibrate((w, h, dpr), "");
                 if was || !f.shown() {
@@ -900,30 +913,35 @@ impl App {
             r.load(&it.id, at, self.store.volume);
         }
         self.now = Some(it);
+        (self.waiting, self.retried, self.heard) = (Some(unsafe { GetTickCount64() }), false, -9);
         if self.browser.as_ref().is_some_and(|b| b.alive()) {
-            return self.follow();
+            return;
         }
         if !self.start_browser() {
             self.st = -1;
         }
     }
 
+    /// Trình duyệt sẽ dùng: Brave, hoặc Edge nếu người dùng đã chọn.
+    fn exe(&self) -> Option<std::path::PathBuf> {
+        // Đang cài dở thì chưa dùng, kẻo mở phải bản chưa chép xong.
+        let busy = matches!(self.setup, Setup::Run(..));
+        player::find_brave(&self.store.browser).filter(|_| !busy).or_else(|| if self.edge_ok { player::find_edge() } else { None })
+    }
+
     /// Mở Brave với trang phát của app. Trả về false nếu chưa mở được.
     fn start_browser(&mut self) -> bool {
         self.browser = None;
         self.need_brave = false;
-        // Đang cài dở thì chưa dùng, kẻo mở phải bản chưa chép xong.
-        let busy = matches!(self.setup, Setup::Run(..));
-        let exe = player::find_brave(&self.store.browser).filter(|_| !busy).or_else(|| if self.edge_ok { player::find_edge() } else { None });
-        let (Some(exe), Some(r)) = (exe, &self.remote) else {
+        let frame = (self.on_screen(self.video()), self.px(24.0));
+        let (Some(exe), Some(r)) = (self.exe(), &self.remote) else {
             self.need_brave = true;
             return false;
         };
-        match Browser::launch(&exe, &r.url, self.hwnd, self.store.soft) {
+        match Browser::launch(&exe, &r.url, self.hwnd, Kind::Play, self.store.soft, frame) {
             Ok(b) => {
                 self.browser = Some(b);
                 (self.boxed, self.blank) = (None, Some(0));
-                self.follow();
                 unsafe { SetTimer(self.hwnd, T_EMBED, 100, None) };
                 true
             }
@@ -1044,25 +1062,68 @@ impl App {
             self.watch_brave();
         }
         if id == T_EMBED {
-            let (new, all) = self.browser.as_mut().map_or((false, true), |b| b.try_adopt());
+            let mut left = false;
+            let mut new = false;
+            for b in [&mut self.browser, &mut self.web_view].into_iter().flatten() {
+                new |= b.try_adopt();
+                left |= b.pane.hwnd.is_null();
+            }
             if new {
                 // Trình duyệt vừa mở giành tiêu điểm; trả lại cho app.
                 unsafe { SetForegroundWindow(self.hwnd) };
-                self.follow();
             }
-            if all {
+            if !left {
                 unsafe { KillTimer(self.hwnd, T_EMBED) };
-                self.open_pending();
             }
-        } else if self.browser.as_ref().is_some_and(|b| !b.alive()) {
+            return;
+        }
+        if self.web_view.as_ref().is_some_and(|w| !w.alive()) {
             self.close_find();
+            self.redraw();
+        }
+        if self.browser.as_ref().is_some_and(|b| !b.alive()) {
+            log("Trình phát đã tắt");
             self.browser = None;
             self.st = if self.now.is_some() { 2 } else { -1 };
             self.redraw();
         } else {
             self.follow();
             self.check_picture();
-            self.check_find();
+            self.check_sound();
+        }
+        for b in [&self.browser, &self.web_view].into_iter().flatten() {
+            b.only_pane();
+        }
+        self.check_find();
+    }
+
+    /// Bấm phát 15 giây mà trình phát vẫn đứng im thì mở lại nó một lần; vẫn không được thì nói cho người dùng biết.
+    fn check_sound(&mut self) {
+        let Some(at) = self.waiting else { return };
+        if (unsafe { GetTickCount64() }) < at + 15_000 {
+            return;
+        }
+        log(&format!("Bấm phát 15 giây chưa có nhạc, trạng thái {}, đã thử mở lại: {}", self.heard, self.retried));
+        self.waiting = None;
+        // 3 là đang tải: mạng chậm, mở lại chỉ lâu thêm.
+        if self.retried || self.heard == 3 {
+            self.err = Some("YouTube chưa phát được bài này. Kiểm tra mạng, bấm phát lại hoặc chọn bài khác.".into());
+            return self.redraw();
+        }
+        let (Some(it), at) = (self.now.clone(), self.t) else { return };
+        if let Some(b) = self.browser.take() {
+            b.close(1000);
+        }
+        self.play(it);
+        self.retried = true;
+        self.resume_at(at);
+    }
+
+    /// Mở lại trình phát thì nghe tiếp đúng chỗ cũ.
+    fn resume_at(&mut self, at: u32) {
+        self.t = at;
+        if let (Some(r), Some(n)) = (&self.remote, &self.now) {
+            r.load(&n.id, at, self.store.volume);
         }
     }
 
@@ -1073,7 +1134,7 @@ impl App {
             self.close_find();
             return self.redraw();
         }
-        let waiting = self.finding() && !self.need_brave && !self.browser.as_ref().and_then(|b| b.find.as_ref()).is_some_and(|f| f.shown());
+        let waiting = self.finding() && !self.need_brave && !self.web_view.as_ref().is_some_and(|w| w.pane.shown());
         if waiting && now > self.asked + 30_000 {
             log("Khung tìm kiếm không mở được sau 30 giây");
             self.close_find();
@@ -1085,33 +1146,34 @@ impl App {
     /// Đang phát mà khung hình trơn một màu là card màn hình không vẽ được: mở lại, không dùng card.
     fn check_picture(&mut self) {
         let (Some(n), Some(b), 1) = (self.blank, &self.browser, self.st) else { return };
-        match b.view.blank() {
+        match b.pane.blank() {
             None => {}
-            Some(false) => {
-                let [a, c] = b.view.around();
+            Some(Look::Black) if n < 10 => self.blank = Some(n + 1),
+            Some(Look::Black) => {
+                log("Đang phát nhưng khung phát đen phẳng");
+                self.blank = None;
+            }
+            Some(Look::Picture) => {
+                let [a, c] = b.pane.around();
                 log(&format!("Khung phát đã lên hình; màu sát khung {a:06x} {c:06x}, đúng ra là 1b1818"));
                 self.blank = None;
             }
-            Some(true) if n < 4 => self.blank = Some(n + 1),
-            Some(true) if self.store.soft => {
+            Some(Look::Flat) if n < 4 => self.blank = Some(n + 1),
+            Some(Look::Flat) if self.store.soft => {
                 log("Khung phát vẫn trơn dù đã tắt tăng tốc phần cứng");
                 self.blank = None;
             }
-            Some(true) => {
+            Some(Look::Flat) => {
                 log("Khung phát trơn, mở lại không dùng tăng tốc phần cứng");
                 self.store.soft = true;
                 self.save_progress();
                 let at = self.t;
-                self.close_find();
                 if let Some(b) = self.browser.take() {
-                    b.close();
+                    b.close(1000);
                 }
                 if let Some(it) = self.now.clone() {
                     self.play(it);
-                    self.t = at;
-                    if let Some(r) = &self.remote {
-                        r.load(&self.now.as_ref().map(|n| n.id.clone()).unwrap_or_default(), at, self.store.volume);
-                    }
+                    self.resume_at(at);
                 }
             }
         }
@@ -1127,9 +1189,9 @@ impl App {
 
     fn report(&mut self, r: Report) {
         if let Some(b) = &mut self.browser {
-            let was = b.view.shown();
-            let want = b.view.calibrate((r.iw, r.ih, r.dpr), &format!("{} {} hình/giây", r.vis, r.fps));
-            let now = b.view.shown();
+            let was = b.pane.shown();
+            let want = b.pane.calibrate((r.iw, r.ih, r.dpr), &format!("{} {} hình/giây", r.vis, r.fps));
+            let now = b.pane.shown();
             if want != self.boxed {
                 let (w, h) = want.unwrap_or((0, 0));
                 self.boxed = want;
@@ -1143,6 +1205,8 @@ impl App {
             "net" => self.err = Some("Không tải được YouTube, đang thử lại. Kiểm tra mạng Internet.".into()),
             "error" => {
                 self.st = -1;
+                self.waiting = None;
+                log(&format!("YouTube báo lỗi {} ở bài {}", r.code, r.id));
                 self.err = Some(match r.code {
                     101 | 150 => "YouTube không cho phát bài này trong app. Lý do hiện ở khung video phía trên; thường thì chọn bài khác là nghe được.".into(),
                     100 => "Video đã bị xoá hoặc để riêng tư.".into(),
@@ -1162,6 +1226,13 @@ impl App {
                     n.channel = r.channel;
                 }
                 let was = self.st;
+                if self.heard != r.st {
+                    log(&format!("Bài {}: trạng thái {} → {}, giây {}", r.id, self.heard, r.st, r.t));
+                    self.heard = r.st;
+                }
+                if r.st == 1 {
+                    self.waiting = None;
+                }
                 // Đang báo lỗi thì chỉ tin sự kiện đổi trạng thái thật, bỏ qua nhịp báo định kỳ.
                 if self.err.is_some() && r.ev == "tick" {
                     return;
@@ -1683,7 +1754,7 @@ impl App {
         let foot = if self.need_brave || self.front().is_some() && (more || self.err.is_some()) { s.y1 } else { v.y1 + self.px(118.0) };
         self.card(Rect { y1: foot, ..s }, 18.0, CARD);
         // Trình phát đã phủ lên thì lót đen, kẻo màu thumbnail lộ ra ở bốn góc bo.
-        let covered = self.browser.as_ref().is_some_and(|b| b.view.shown());
+        let covered = self.browser.as_ref().is_some_and(|b| b.pane.shown());
         match self.front() {
             Some(_) if covered => self.card(v, 12.0, [0, 0, 0]),
             Some(i) => self.picture(&i.id, v, 12.0, &s),

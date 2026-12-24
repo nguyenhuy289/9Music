@@ -190,20 +190,34 @@ pub struct Pane {
     want: Option<(i32, i32)>,
 }
 
+/// Một Brave chạy riêng, có một cửa sổ. Phát nhạc và tìm kiếm dùng hai Brave tách hẳn nhau.
 pub struct Browser {
     job: HANDLE,
     process: HANDLE,
     pid: u32,
-    exe: PathBuf,
-    owner: HWND,
-    pub view: Pane,
-    /// Khung tìm kiếm trên YouTube, chỉ mở khi cần.
-    pub find: Option<Pane>,
+    pub pane: Pane,
+}
+
+/// Khung phát đang trông thế nào trên màn hình.
+pub enum Look {
+    Picture,
+    /// Đen phẳng: có thể là video nền đen thật nên không tính là lỗi.
+    Black,
+    /// Phẳng một màu khác đen: trình duyệt không vẽ được video.
+    Flat,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    /// Khung phát. Giữ đúng các cờ đã chạy tốt trên máy thật, không thêm gì cho việc khác:
+    /// bật cổng DevTools hay chặn tên miền ở đây từng làm YouTube không chịu phát.
+    Play,
+    /// Khung tìm kiếm: mở cổng DevTools trong máy để biết người dùng bấm bài nào, và chỉ vào được YouTube.
+    Find,
 }
 
 struct Find {
     pid: u32,
-    skip: HWND,
     hwnd: HWND,
 }
 
@@ -213,7 +227,7 @@ unsafe extern "system" fn on_window(h: HWND, p: LPARAM) -> BOOL {
     GetWindowThreadProcessId(h, &mut pid);
     // Cửa sổ thật có thanh tiêu đề; khung gợi ý và thực đơn của trình duyệt thì không.
     let cap = GetWindowLongPtrW(h, GWL_STYLE) as u32 & WS_CAPTION as u32 == WS_CAPTION as u32;
-    if pid != f.pid || h == f.skip || !cap || IsWindowVisible(h) == 0 {
+    if pid != f.pid || !cap || IsWindowVisible(h) == 0 {
         return 1;
     }
     let mut c = [0u16; 64];
@@ -226,12 +240,13 @@ unsafe extern "system" fn on_window(h: HWND, p: LPARAM) -> BOOL {
 }
 
 /// Hồ sơ riêng của app, tách khỏi Brave người dùng đang xài.
-pub fn profile() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("9Music").join("TrinhPhat")
+pub fn profile(kind: Kind) -> PathBuf {
+    let d = if kind == Kind::Play { "TrinhPhat" } else { "TimKiem" };
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("9Music").join(d)
 }
 
 /// Chỉ những tên miền YouTube cần dùng (và Brave cập nhật bộ lọc) là mở được; còn lại coi như không tồn tại.
-/// Nhờ vậy khung nhạc không thành lối vào web khác trên máy bán hàng.
+/// Nhờ vậy khung tìm kiếm không thành lối vào web khác trên máy bán hàng.
 /// Tên miền quảng cáo của Google cũng được mở: chặn hay không là việc của trình duyệt, app không can thiệp.
 const ONLY: &str = "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE *.youtube.com, EXCLUDE youtube.com, EXCLUDE youtu.be, EXCLUDE *.youtube-nocookie.com, \
     EXCLUDE *.ytimg.com, EXCLUDE *.googlevideo.com, EXCLUDE *.ggpht.com, EXCLUDE *.googleusercontent.com, EXCLUDE *.gstatic.com, \
@@ -239,49 +254,52 @@ const ONLY: &str = "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE *.youtube.com, E
     EXCLUDE *.doubleclick.net, EXCLUDE *.googlesyndication.com, EXCLUDE *.googleadservices.com, EXCLUDE adservice.google.com, EXCLUDE *.2mdn.net, \
     EXCLUDE *.brave.com, EXCLUDE *.bravesoftware.com";
 
-/// Chạy trình duyệt mở `url` thành cửa sổ riêng. Đang chạy sẵn thì tiến trình mới tự giao việc cho tiến trình cũ rồi thoát.
-fn spawn(exe: &std::path::Path, url: &str, size: (i32, i32), soft: bool, job: HANDLE) -> Result<(HANDLE, u32), String> {
-    // Mở ngoài màn hình rồi mới đưa vào khung để không chớp cửa sổ lạ.
-    // RemoveRedirectionBitmap: từ Windows 11 22H2, Chromium lót một lớp nền xám của hệ thống dưới cả
-    // cửa sổ. Lớp đó không theo vùng cắt nên lộ thành mảng xám quanh khung phát; tắt đi.
-    // Translate: bong bóng hỏi dịch trang nổi đè lên app. SpareRenderer: tiến trình dự phòng chỉ tốn bộ nhớ.
-    let gpu = if soft { " --disable-gpu" } else { "" };
-    let cmd = format!(
-        "\"{}\" --app=\"{url}\" --user-data-dir=\"{}\" --window-position=-32000,-32000 --window-size={},{} \
-         --no-first-run --no-default-browser-check --disable-sync --hide-crash-restore-bubble --force-dark-mode --lang=vi --process-per-site \
-         --autoplay-policy=no-user-gesture-required --disable-features=CalculateNativeWinOcclusion,RemoveRedirectionBitmap,Translate,SpareRendererForSitePerProcess \
-         --disable-backgrounding-occluded-windows --remote-debugging-port=0 --host-resolver-rules=\"{ONLY}\"{gpu}",
-        exe.display(), profile().display(), size.0, size.1
-    );
-    let mut cmd = wide(&cmd);
-    unsafe {
-        let mut si: STARTUPINFOW = std::mem::zeroed();
-        si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
-        let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
-        if CreateProcessW(wide(&exe.to_string_lossy()).as_ptr(), cmd.as_mut_ptr(), null(), null(), 0, CREATE_SUSPENDED, null(), null(), &si, &mut pi) == 0 {
-            return Err(format!("Không mở được {}", exe.display()));
-        }
-        AssignProcessToJobObject(job, pi.hProcess);
-        ResumeThread(pi.hThread);
-        CloseHandle(pi.hThread);
-        Ok((pi.hProcess, pi.dwProcessId))
-    }
-}
-
 impl Browser {
-    pub fn launch(exe: &std::path::Path, url: &str, owner: HWND, soft: bool) -> Result<Browser, String> {
+    /// Mở `url` thành một cửa sổ, đặt vào khung `frame` (toạ độ màn hình, độ bo góc) khi nhận được.
+    pub fn launch(exe: &std::path::Path, url: &str, owner: HWND, kind: Kind, soft: bool, frame: (RECT, i32)) -> Result<Browser, String> {
+        let dir = profile(kind);
         // Số cổng của lần chạy trước không còn đúng.
-        let _ = std::fs::remove_file(profile().join("DevToolsActivePort"));
+        let _ = std::fs::remove_file(dir.join("DevToolsActivePort"));
+        // RemoveRedirectionBitmap: từ Windows 11 22H2, Chromium lót một lớp nền xám của hệ thống dưới cả
+        // cửa sổ. Lớp đó không theo vùng cắt nên lộ thành mảng xám quanh khung; tắt đi.
+        // Translate: bong bóng hỏi dịch trang nổi đè lên app.
+        let (name, size, more) = match kind {
+            Kind::Play => ("phát", (520, 340), String::new()),
+            Kind::Find => {
+                let r = frame.0;
+                let more = format!(" --force-dark-mode --lang=vi --process-per-site --remote-debugging-port=0 --host-resolver-rules=\"{ONLY}\"");
+                ("tìm", (r.right - r.left + 16, r.bottom - r.top + 48), more)
+            }
+        };
+        let gpu = if soft { " --disable-gpu" } else { "" };
+        // Mở ngoài màn hình rồi mới đưa vào khung để không chớp cửa sổ lạ.
+        let cmd = format!(
+            "\"{}\" --app=\"{url}\" --user-data-dir=\"{}\" --window-position=-32000,-32000 --window-size={},{} \
+             --no-first-run --no-default-browser-check --disable-sync --hide-crash-restore-bubble \
+             --autoplay-policy=no-user-gesture-required --disable-features=CalculateNativeWinOcclusion,RemoveRedirectionBitmap,Translate \
+             --disable-backgrounding-occluded-windows{more}{gpu}",
+            exe.display(), dir.display(), size.0, size.1
+        );
+        let mut cmd = wide(&cmd);
         unsafe {
-            // Nhóm tiến trình: app tắt kiểu gì thì trình phát cũng tắt theo.
+            // Nhóm tiến trình: app tắt kiểu gì thì Brave cũng tắt theo.
             let job = CreateJobObjectW(null(), null());
             let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
             info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
             SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info as *const _ as _, std::mem::size_of_val(&info) as u32);
-            let (process, pid) = spawn(exe, url, (520, 340), soft, job).inspect_err(|_| {
+            let mut si: STARTUPINFOW = std::mem::zeroed();
+            si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+            let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+            if CreateProcessW(wide(&exe.to_string_lossy()).as_ptr(), cmd.as_mut_ptr(), null(), null(), 0, CREATE_SUSPENDED, null(), null(), &si, &mut pi) == 0 {
                 CloseHandle(job);
-            })?;
-            Ok(Browser { job, process, pid, exe: exe.into(), owner, view: Pane::new(owner, "phát"), find: None })
+                return Err(format!("Không mở được {}", exe.display()));
+            }
+            AssignProcessToJobObject(job, pi.hProcess);
+            ResumeThread(pi.hThread);
+            CloseHandle(pi.hThread);
+            let mut pane = Pane::new(owner, name);
+            (pane.on, pane.frame) = (true, frame);
+            Ok(Browser { job, process: pi.hProcess, pid: pi.dwProcessId, pane })
         }
     }
 
@@ -289,44 +307,33 @@ impl Browser {
         unsafe { WaitForSingleObject(self.process, 0) == WAIT_TIMEOUT }
     }
 
-    /// Mở thêm một cửa sổ của cùng trình duyệt này.
-    pub fn open(&self, url: &str, size: (i32, i32)) -> Result<(), String> {
-        let (p, _) = spawn(&self.exe, url, size, false, self.job)?;
-        unsafe { CloseHandle(p) };
-        Ok(())
+    /// Gọi định kỳ cho tới khi cửa sổ xuất hiện. Trả về true lúc vừa nhận được.
+    pub fn try_adopt(&mut self) -> bool {
+        self.pane.try_adopt(self.pid)
     }
 
-    pub fn open_find(&mut self, url: &str, frame: RECT, round: i32) -> Result<(), String> {
-        self.open(url, (frame.right - frame.left + 16, frame.bottom - frame.top + 48))?;
-        let mut p = Pane::new(self.owner, "tìm");
-        p.on = true;
-        p.frame = (frame, round);
-        self.find = Some(p);
-        Ok(())
-    }
-
-    pub fn close_find(&mut self) {
-        if let Some(p) = self.find.take() {
-            p.close();
+    /// Đóng cửa sổ trình duyệt thường mà Brave của app mở thêm (ví dụ bấm "Xem trên YouTube" trong khung phát),
+    /// để trên máy bán hàng nó không thành lối vào web khác.
+    pub fn only_pane(&self) {
+        if self.pane.hwnd.is_null() {
+            return;
+        }
+        // Cửa sổ của khung đã bị gỡ thanh tiêu đề nên không lọt vào lượt tìm này.
+        let mut f = Find { pid: self.pid, hwnd: null_mut() };
+        unsafe {
+            EnumWindows(Some(on_window), &mut f as *mut _ as LPARAM);
+            if !f.hwnd.is_null() && f.hwnd != self.pane.hwnd && GetWindowLongPtrW(f.hwnd, GWL_STYLE) as u32 & WS_MAXIMIZEBOX as u32 != 0 {
+                PostMessageW(f.hwnd, WM_CLOSE, 0, 0);
+                crate::log("Đóng cửa sổ trình duyệt mở thêm");
+            }
         }
     }
 
-    /// Gọi định kỳ cho tới khi các cửa sổ đang chờ xuất hiện đủ. Trả về (có cửa sổ mới, đã đủ).
-    pub fn try_adopt(&mut self) -> (bool, bool) {
-        let mut new = self.view.try_adopt(self.pid, null_mut());
-        if let Some(f) = self.find.as_mut().filter(|_| !self.view.hwnd.is_null()) {
-            new |= f.try_adopt(self.pid, self.view.hwnd);
-        }
-        (new, !self.view.hwnd.is_null() && self.find.as_ref().is_none_or(|f| !f.hwnd.is_null()))
-    }
-
-    pub fn close(self) {
-        if let Some(f) = &self.find {
-            f.close();
-        }
-        self.view.close();
-        if !self.view.hwnd.is_null() {
-            unsafe { WaitForSingleObject(self.process, 2000) };
+    /// Đóng đàng hoàng để Brave kịp lưu hồ sơ; `wait` là chờ tối đa bao nhiêu mili giây.
+    pub fn close(self, wait: u32) {
+        self.pane.close();
+        if !self.pane.hwnd.is_null() {
+            unsafe { WaitForSingleObject(self.process, wait) };
         }
     }
 }
@@ -336,16 +343,16 @@ impl Pane {
         Pane { hwnd: null_mut(), owner, name, on: false, inset: None, frame: (unsafe { std::mem::zeroed() }, 0), shaped: (0, 0, 0, 0), last: (0, 0, 0, 0), want: None }
     }
 
-    /// Nhận cửa sổ của tiến trình `pid`, trừ cửa sổ `skip`. Trả về true lúc vừa nhận được.
+    /// Nhận cửa sổ của tiến trình `pid`. Trả về true lúc vừa nhận được.
     ///
     /// Cửa sổ vẫn là cửa sổ cấp cao nhất như Brave bình thường (Chromium không vẽ ổn định khi bị
     /// biến thành cửa sổ con của ứng dụng khác), chỉ thuộc quyền app, bám theo khung và bị cắt vừa khung.
-    fn try_adopt(&mut self, pid: u32, skip: HWND) -> bool {
+    fn try_adopt(&mut self, pid: u32) -> bool {
         if !self.hwnd.is_null() {
             return false;
         }
         unsafe {
-            let mut f = Find { pid, skip, hwnd: null_mut() };
+            let mut f = Find { pid, hwnd: null_mut() };
             EnumWindows(Some(on_window), &mut f as *mut _ as LPARAM);
             if f.hwnd.is_null() {
                 return false;
@@ -438,7 +445,7 @@ impl Pane {
     }
 
     /// Khung phát có đang là một mảng màu trơn không. None: bị cửa sổ khác che, không kết luận được.
-    pub fn blank(&self) -> Option<bool> {
+    pub fn blank(&self) -> Option<Look> {
         let r = self.frame.0;
         let (w, h) = (r.right - r.left, r.bottom - r.top);
         if !self.shown() || w < 40 || h < 40 {
@@ -466,8 +473,11 @@ impl Pane {
                     let first = at(w / 2, h / 2);
                     let near = |a: u32, b: u32| (0..3).all(|i| ((a >> (8 * i) & 255) as i32 - (b >> (8 * i) & 255) as i32).abs() <= 3);
                     let flat = (1..24).all(|i| (1..16).all(|j| near(at(w * i / 24, h * j / 16), first)));
-                    // Mảng đen có thể là video nền đen thật nên không tính là lỗi.
-                    out = Some(flat && first != 0 && !near(first, 0));
+                    out = Some(match (flat, near(first, 0)) {
+                        (false, _) => Look::Picture,
+                        (true, true) => Look::Black,
+                        (true, false) => Look::Flat,
+                    });
                 }
                 SelectObject(dc, old);
                 DeleteObject(bmp as _);

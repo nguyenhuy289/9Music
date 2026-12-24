@@ -59,6 +59,10 @@ Bam 160 330; Start-Sleep 8
 Bam 480 420; Start-Sleep 8
 [W.U]::SetCursorPos(1500, 900) | Out-Null; Start-Sleep 1; Chup '3b-chon-tiep'
 
+'== 3c. Brave của khung phát mở thêm cửa sổ trình duyệt thì app phải đóng =='
+$b = @("$env:ProgramFiles\BraveSoftware\Brave-Browser\Application\brave.exe", "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\Application\brave.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+Start-Process $b "--user-data-dir=`"$env:LOCALAPPDATA\9Music\TrinhPhat`" --new-window https://example.com"; Start-Sleep 6; Chup '3c-cua-so-la'
+
 '== 4. Thu nhỏ, mở lại, đóng =='
 $sh = New-Object -ComObject Shell.Application; $sh.MinimizeAll(); Start-Sleep 2; Chup '4-thu-nho'; $sh.UndoMinimizeAll(); Start-Sleep 2; Chup '5-mo-lai'
 (Get-Process 9Music).CloseMainWindow() | Out-Null; Start-Sleep 6

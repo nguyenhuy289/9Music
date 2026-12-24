@@ -24,12 +24,16 @@ Nhập khoá ở **Cài đặt**, trong đó có các bước lấy khoá miễn
 
 ## Cách hoạt động
 
-App mở Brave với hồ sơ riêng (`%LOCALAPPDATA%\9Music\TrinhPhat`), tách khỏi Brave người dùng đang xài, và giữ các cửa sổ đó bám đúng khung của app:
+App mở hai Brave tách hẳn nhau, mỗi cái một hồ sơ riêng trong `%LOCALAPPDATA%\9Music` (`TrinhPhat`, `TimKiem`), không đụng Brave người dùng đang xài, và giữ các cửa sổ đó bám đúng khung của app:
 
 - **Khung phát**: trình phát nhúng chính thức của YouTube.
 - **Khung tìm kiếm**: trang kết quả thật của YouTube, chỉ mở lúc tìm. Rời trang tìm kiếm, hoặc chọn bài xong 5 phút, thì đóng lại cho nhẹ máy. App đọc địa chỉ trang đang mở qua cổng DevTools trong máy để biết người dùng bấm bài nào.
 
-Brave của app chỉ mở được YouTube, các trang khác coi như không tồn tại, nên trên máy bán hàng nó không thành lối vào web khác. Danh sách tên miền nằm ở `ONLY` trong `src/player.rs`.
+Hai Brave phải tách nhau: cổng DevTools và danh sách tên miền chỉ bật ở khung tìm kiếm. Bản đầu dùng chung một Brave thì YouTube không chịu phát nhạc.
+
+Trên máy bán hàng, app không thành lối vào web khác: khung tìm kiếm chỉ mở được YouTube (danh sách tên miền ở `ONLY` trong `src/player.rs`), còn khung phát mà mở thêm cửa sổ trình duyệt thì app đóng ngay.
+
+Bấm phát 15 giây chưa có nhạc thì app tự mở lại khung phát một lần, vẫn không được thì báo trên màn hình. Từng bước YouTube trả lời đều ghi vào nhật ký.
 
 App không đụng tới quảng cáo. Việc chặn là do Brave tự làm; Brave không chặn được hoặc dùng Edge thì quảng cáo vẫn hiện.
 
