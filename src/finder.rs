@@ -40,21 +40,24 @@ pub fn url(q: &str, long: bool) -> String {
     format!("https://www.youtube.com/results?search_query={}{sp}", api::enc(q))
 }
 
-/// Rời trang video để về danh sách. YouTube chuyển trang bằng script: quay lại khi nó chưa chuyển xong
-/// thì địa chỉ đổi mà hình vẫn kẹt, nên phải chờ nó báo xong. Trong lúc chờ thì dừng video để không chồng tiếng.
-const LEAVE: &str = "(()=>{const s=setInterval(()=>document.querySelectorAll('video').forEach(v=>v.pause()),100);let n=0;\
-    const go=()=>{if(n++)return;history.back();setTimeout(()=>clearInterval(s),1500)};\
-    document.addEventListener('yt-navigate-finish',()=>setTimeout(go,50),{once:true});setTimeout(go,2500)})()";
-/// Đã về địa chỉ danh sách mà trang video vẫn còn hiện.
-const STUCK: &str = "(()=>{const w=document.querySelector('ytd-watch-flexy');return !!(w&&!w.hidden&&w.offsetParent)})()";
+/// Chạy trong trang danh sách: bấm một video thì ghi lại mã thay vì mở trang xem, nên danh sách đứng yên,
+/// không tốn thêm một trang nặng và không phát chồng tiếng. Mục quảng cáo thì để nguyên cho YouTube xử lý.
+/// Trả về khổ trang và mã vừa bấm.
+const WATCH: &str = r#"(()=>{if(!window.__m9){window.__m9=1;window.__pick='';addEventListener('click',e=>{
+if(e.button||e.ctrlKey||e.shiftKey||e.metaKey)return;const p=e.composedPath().filter(n=>n.tagName),has=t=>p.find(n=>t.includes(n.tagName));
+if(has(['YTD-AD-SLOT-RENDERER','YTD-MENU-RENDERER','BUTTON','INPUT']))return;
+const a=has(['A'])||has(['YTD-VIDEO-RENDERER'])?.querySelector('a#thumbnail');if(!a||!a.href)return;const u=new URL(a.href);
+const m=/(^|\.)youtube\.com$/.test(u.hostname)&&(u.pathname=='/watch'?u.searchParams.get('v'):(u.pathname.match(/^\/shorts\/([\w-]{11})/)||[])[1]);
+if(m){e.preventDefault();e.stopImmediatePropagation();window.__pick=m}},true)}
+const k=window.__pick;window.__pick='';return [innerWidth,innerHeight,devicePixelRatio,k]})()"#;
 
 pub fn start(profile: PathBuf, on: impl Fn(Ev) + Send + 'static) -> Finder {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         let (mut id, mut lost, mut tick) = (String::new(), 0, 0u32);
         let mut held: Option<(String, Instant)> = None;
-        // Trang danh sách gần nhất, và lúc cần kiểm tra xem đã về hẳn chưa.
-        let (mut home, mut check) = (String::new(), None::<Instant>);
+        // Trang danh sách gần nhất.
+        let mut home = String::new();
         let mut next: Option<Cmd> = None;
         loop {
             match rx.try_recv() {
@@ -80,40 +83,36 @@ pub fn start(profile: PathBuf, on: impl Fn(Ev) + Send + 'static) -> Finder {
                         Some(Cmd::Back) => drop(ws("Runtime.evaluate", json!({ "expression": "history.back()" }))),
                         None => match api::video_id(u) {
                             None => {
+                                held = None;
                                 if home != *u {
                                     home = u.clone();
                                 }
-                                if held.take().is_some() {
-                                    check = Some(Instant::now());
-                                }
-                                if check.is_some_and(|c| c.elapsed() > Duration::from_millis(1200)) {
-                                    check = None;
-                                    let r = ws("Runtime.evaluate", json!({ "expression": STUCK, "returnByValue": true }));
-                                    if r.is_ok_and(|r| r["result"]["value"] == true) {
-                                        let _ = ws("Page.navigate", json!({ "url": home }));
+                                let r = ws("Runtime.evaluate", json!({ "expression": WATCH, "returnByValue": true }));
+                                if let Ok(Some(a)) = r.map(|r| r["result"]["value"].as_array().cloned()) {
+                                    let f = |i: usize| a.get(i).and_then(Value::as_f64).unwrap_or(0.0);
+                                    // Khổ trang chỉ cần báo dày lúc mới mở, sau đó thưa ra.
+                                    if tick < 40 || tick % 5 == 0 {
+                                        on(Ev::Size(f(0), f(1), f(2)));
+                                    }
+                                    if let Some(v) = a.get(3).and_then(Value::as_str).filter(|v| api::valid(v)) {
+                                        on(Ev::Pick(v.into()));
                                     }
                                 }
                             }
+                            // Vẫn lọt vào trang xem (bấm quảng cáo, phím tắt…): nhận bài rồi mở lại danh sách.
                             Some(v) => {
                                 let fresh = held.as_ref().is_none_or(|h| h.0 != v);
-                                if fresh {
-                                    let _ = ws("Runtime.evaluate", json!({ "expression": LEAVE }));
+                                if fresh || held.as_ref().is_some_and(|h| h.1.elapsed() > Duration::from_secs(6)) {
+                                    if !home.is_empty() {
+                                        let _ = ws("Page.navigate", json!({ "url": home }));
+                                    }
                                     held = Some((v.clone(), Instant::now()));
-                                    on(Ev::Pick(v));
-                                } else if held.as_ref().is_some_and(|h| h.1.elapsed() > Duration::from_secs(6)) && !home.is_empty() {
-                                    // Quá lâu vẫn chưa về thì mở lại hẳn trang danh sách.
-                                    let _ = ws("Page.navigate", json!({ "url": home }));
-                                    held = Some((v, Instant::now()));
+                                    if fresh {
+                                        on(Ev::Pick(v));
+                                    }
                                 }
                             }
                         },
-                    }
-                    if tick < 40 && tick % 2 == 0 || tick % 7 == 0 {
-                        let r = ws("Runtime.evaluate", json!({ "expression": "[innerWidth,innerHeight,devicePixelRatio]", "returnByValue": true }));
-                        if let Ok(Some(a)) = r.map(|r| r["result"]["value"].as_array().cloned()) {
-                            let f = |i: usize| a.get(i).and_then(Value::as_f64).unwrap_or(0.0);
-                            on(Ev::Size(f(0), f(1), f(2)));
-                        }
                     }
                 } else if !id.is_empty() {
                     lost += 1;
@@ -122,7 +121,7 @@ pub fn start(profile: PathBuf, on: impl Fn(Ev) + Send + 'static) -> Finder {
                     }
                 }
             }
-            std::thread::sleep(Duration::from_millis(150));
+            std::thread::sleep(Duration::from_millis(200));
         }
     });
     Finder { tx }

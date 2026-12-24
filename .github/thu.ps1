@@ -54,8 +54,9 @@ Chup '2-tim'; Tinh
 Bam 160 330; Start-Sleep 8
 [W.U]::SetCursorPos(1500, 900) | Out-Null; Start-Sleep 1; Chup '3-chon'; Tinh
 
-'== 3b. Bấm tiếp bài khác =='
-Bam 160 560; Start-Sleep 8
+'== 3b. Cuộn xuống rồi bấm vào tên bài khác =='
+[W.U]::SetCursorPos(300, 400) | Out-Null; [W.U]::mouse_event(0x800, 0, 0, [uint32]([uint64]4294967296 - 600), [UIntPtr]::Zero); Start-Sleep 3; Chup '3a-cuon'
+Bam 480 420; Start-Sleep 8
 [W.U]::SetCursorPos(1500, 900) | Out-Null; Start-Sleep 1; Chup '3b-chon-tiep'
 
 '== 4. Thu nhỏ, mở lại, đóng =='
