@@ -1,0 +1,9 @@
+name: thu
+on: push
+jobs:
+  thu:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File thu.ps1
