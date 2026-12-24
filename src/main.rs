@@ -1091,7 +1091,7 @@ impl App {
             self.check_picture();
             self.check_sound();
         }
-        for b in [&self.browser, &self.web_view].into_iter().flatten() {
+        for b in [&mut self.browser, &mut self.web_view].into_iter().flatten() {
             b.only_pane();
         }
         self.check_find();

@@ -61,7 +61,11 @@ Bam 480 420; Start-Sleep 8
 
 '== 3c. Brave của khung phát mở thêm cửa sổ trình duyệt thì app phải đóng =='
 $b = @("$env:ProgramFiles\BraveSoftware\Brave-Browser\Application\brave.exe", "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\Application\brave.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
-Start-Process $b "--user-data-dir=`"$env:LOCALAPPDATA\9Music\TrinhPhat`" --new-window https://example.com"; Start-Sleep 6; Chup '3c-cua-so-la'
+Start-Process $b "--user-data-dir=`"$env:LOCALAPPDATA\9Music\TrinhPhat`" --new-window https://example.com"; Start-Sleep 10; Chup '3c-cua-so-la'
+
+'== 3d. Nút Đăng nhập trong khung phát: cửa sổ đăng nhập phải được giữ lại =='
+Bam 850 190; Start-Sleep 12; Chup '3d-dang-nhap'
+Get-Process brave -ErrorAction SilentlyContinue | Where-Object MainWindowTitle | ForEach-Object { 'Cửa sổ: ' + $_.MainWindowTitle }
 
 '== 4. Thu nhỏ, mở lại, đóng =='
 $sh = New-Object -ComObject Shell.Application; $sh.MinimizeAll(); Start-Sleep 2; Chup '4-thu-nho'; $sh.UndoMinimizeAll(); Start-Sleep 2; Chup '5-mo-lai'

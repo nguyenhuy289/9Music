@@ -31,7 +31,7 @@ App mở hai Brave tách hẳn nhau, mỗi cái một hồ sơ riêng trong `%LO
 
 Hai Brave phải tách nhau: cổng DevTools và danh sách tên miền chỉ bật ở khung tìm kiếm. Bản đầu dùng chung một Brave thì YouTube không chịu phát nhạc.
 
-Trên máy bán hàng, app không thành lối vào web khác: khung tìm kiếm chỉ mở được YouTube (danh sách tên miền ở `ONLY` trong `src/player.rs`), còn khung phát mà mở thêm cửa sổ trình duyệt thì app đóng ngay.
+Trên máy bán hàng, app không thành lối vào web khác: khung tìm kiếm chỉ mở được YouTube (danh sách tên miền ở `ONLY` trong `src/player.rs`), còn khung phát mà mở thêm cửa sổ trình duyệt thì app đóng sau vài giây, chỉ chừa trang đăng nhập Google.
 
 Bấm phát 15 giây chưa có nhạc thì app tự mở lại khung phát một lần, vẫn không được thì báo trên màn hình. Từng bước YouTube trả lời đều ghi vào nhật ký.
 

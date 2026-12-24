@@ -196,6 +196,8 @@ pub struct Browser {
     process: HANDLE,
     pid: u32,
     pub pane: Pane,
+    /// Đã thấy cửa sổ lạ mấy giây liền.
+    stray: u8,
 }
 
 /// Khung phát đang trông thế nào trên màn hình.
@@ -254,6 +256,11 @@ const ONLY: &str = "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE *.youtube.com, E
     EXCLUDE *.doubleclick.net, EXCLUDE *.googlesyndication.com, EXCLUDE *.googleadservices.com, EXCLUDE adservice.google.com, EXCLUDE *.2mdn.net, \
     EXCLUDE *.brave.com, EXCLUDE *.bravesoftware.com";
 
+/// Tên cửa sổ là trang đăng nhập của Google.
+fn sign_in(title: &str) -> bool {
+    ["Google Accounts", "Tài khoản Google"].iter().any(|t| title.contains(t))
+}
+
 impl Browser {
     /// Mở `url` thành một cửa sổ, đặt vào khung `frame` (toạ độ màn hình, độ bo góc) khi nhận được.
     pub fn launch(exe: &std::path::Path, url: &str, owner: HWND, kind: Kind, soft: bool, frame: (RECT, i32)) -> Result<Browser, String> {
@@ -299,7 +306,7 @@ impl Browser {
             CloseHandle(pi.hThread);
             let mut pane = Pane::new(owner, name);
             (pane.on, pane.frame) = (true, frame);
-            Ok(Browser { job, process: pi.hProcess, pid: pi.dwProcessId, pane })
+            Ok(Browser { job, process: pi.hProcess, pid: pi.dwProcessId, pane, stray: 0 })
         }
     }
 
@@ -313,8 +320,11 @@ impl Browser {
     }
 
     /// Đóng cửa sổ trình duyệt thường mà Brave của app mở thêm (ví dụ bấm "Xem trên YouTube" trong khung phát),
-    /// để trên máy bán hàng nó không thành lối vào web khác.
-    pub fn only_pane(&self) {
+    /// để trên máy bán hàng nó không thành lối vào web khác. Gọi mỗi giây một lần.
+    ///
+    /// Chừa lại trang đăng nhập Google: YouTube có lúc đòi đăng nhập mới cho phát. Đăng nhập xong, trang đó
+    /// chuyển về YouTube thì cửa sổ tự đóng.
+    pub fn only_pane(&mut self) {
         if self.pane.hwnd.is_null() {
             return;
         }
@@ -322,7 +332,20 @@ impl Browser {
         let mut f = Find { pid: self.pid, hwnd: null_mut() };
         unsafe {
             EnumWindows(Some(on_window), &mut f as *mut _ as LPARAM);
-            if !f.hwnd.is_null() && f.hwnd != self.pane.hwnd && GetWindowLongPtrW(f.hwnd, GWL_STYLE) as u32 & WS_MAXIMIZEBOX as u32 != 0 {
+            if f.hwnd.is_null() || f.hwnd == self.pane.hwnd || GetWindowLongPtrW(f.hwnd, GWL_STYLE) as u32 & WS_MAXIMIZEBOX as u32 == 0 {
+                self.stray = 0;
+                return;
+            }
+            let mut t = [0u16; 256];
+            let n = GetWindowTextW(f.hwnd, t.as_mut_ptr(), 256).max(0) as usize;
+            if sign_in(&String::from_utf16_lossy(&t[..n])) {
+                self.stray = 0;
+                return;
+            }
+            // Đợi vài giây cho trang kịp hiện tên.
+            self.stray += 1;
+            if self.stray > 3 {
+                self.stray = 0;
                 PostMessageW(f.hwnd, WM_CLOSE, 0, 0);
                 crate::log("Đóng cửa sổ trình duyệt mở thêm");
             }
