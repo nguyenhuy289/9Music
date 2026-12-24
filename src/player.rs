@@ -256,9 +256,10 @@ const ONLY: &str = "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE *.youtube.com, E
     EXCLUDE *.doubleclick.net, EXCLUDE *.googlesyndication.com, EXCLUDE *.googleadservices.com, EXCLUDE adservice.google.com, EXCLUDE *.2mdn.net, \
     EXCLUDE *.brave.com, EXCLUDE *.bravesoftware.com";
 
-/// Tên cửa sổ là trang đăng nhập của Google.
+/// Tên cửa sổ là trang đăng nhập của Google. Đăng nhập cho YouTube thì trang đó chỉ mang tên "YouTube",
+/// còn trang xem video mang tên "Tên bài - YouTube".
 fn sign_in(title: &str) -> bool {
-    ["Google Accounts", "Tài khoản Google"].iter().any(|t| title.contains(t))
+    title == "YouTube" || title.starts_with("YouTube - ") || ["Google Accounts", "Tài khoản Google"].iter().any(|t| title.contains(t))
 }
 
 impl Browser {
@@ -322,8 +323,7 @@ impl Browser {
     /// Đóng cửa sổ trình duyệt thường mà Brave của app mở thêm (ví dụ bấm "Xem trên YouTube" trong khung phát),
     /// để trên máy bán hàng nó không thành lối vào web khác. Gọi mỗi giây một lần.
     ///
-    /// Chừa lại trang đăng nhập Google: YouTube có lúc đòi đăng nhập mới cho phát. Đăng nhập xong, trang đó
-    /// chuyển về YouTube thì cửa sổ tự đóng.
+    /// Chừa lại trang đăng nhập Google: YouTube có lúc đòi đăng nhập mới cho phát.
     pub fn only_pane(&mut self) {
         if self.pane.hwnd.is_null() {
             return;
@@ -338,7 +338,8 @@ impl Browser {
             }
             let mut t = [0u16; 256];
             let n = GetWindowTextW(f.hwnd, t.as_mut_ptr(), 256).max(0) as usize;
-            if sign_in(&String::from_utf16_lossy(&t[..n])) {
+            let title = String::from_utf16_lossy(&t[..n]);
+            if sign_in(&title) {
                 self.stray = 0;
                 return;
             }
@@ -347,7 +348,7 @@ impl Browser {
             if self.stray > 3 {
                 self.stray = 0;
                 PostMessageW(f.hwnd, WM_CLOSE, 0, 0);
-                crate::log("Đóng cửa sổ trình duyệt mở thêm");
+                crate::log(&format!("Đóng cửa sổ trình duyệt mở thêm: {title}"));
             }
         }
     }
@@ -539,6 +540,19 @@ impl Drop for Browser {
         unsafe {
             CloseHandle(self.process);
             CloseHandle(self.job);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn chi_chua_trang_dang_nhap() {
+        for t in ["YouTube - Brave", "YouTube", "Sign in - Google Accounts - Brave", "Đăng nhập - Tài khoản Google - Brave"] {
+            assert!(super::sign_in(t), "{t}");
+        }
+        for t in ["Nhạc xưa - YouTube - Brave", "Example Domain - Brave", "nhac - Google Search - Brave", ""] {
+            assert!(!super::sign_in(t), "{t}");
         }
     }
 }
