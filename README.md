@@ -44,9 +44,10 @@ App không đụng tới quảng cáo. Việc chặn là do Brave tự làm; Bra
 ## Giới hạn
 
 - Video chủ kênh không cho nhúng thì không phát trong app được, app báo để chọn bài khác.
+- YouTube đôi khi bắt đăng nhập để xác nhận không phải robot, hay gặp ở mạng dùng chung hoặc máy chủ. Lúc đó bấm Đăng nhập ngay trong khung video.
 
 ## Build
 
-Chạy `build.bat`, thiếu Rust hoặc Visual Studio Build Tools thì nó hỏi rồi tự cài. Đẩy lên GitHub thì Actions tự build.
+Chạy `build.bat`, thiếu Rust hoặc Visual Studio Build Tools thì nó hỏi rồi tự cài. Đẩy lên GitHub thì Actions tự build, rồi chạy thử với Brave và YouTube thật (`.github/thu.ps1`); ảnh chụp từng bước nằm trong artifact `man-hinh`.
 
 Font kèm theo: Be Vietnam Pro (giấy phép SIL OFL, xem `assets/fonts`).

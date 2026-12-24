@@ -244,11 +244,12 @@ fn spawn(exe: &std::path::Path, url: &str, size: (i32, i32), soft: bool, job: HA
     // Mở ngoài màn hình rồi mới đưa vào khung để không chớp cửa sổ lạ.
     // RemoveRedirectionBitmap: từ Windows 11 22H2, Chromium lót một lớp nền xám của hệ thống dưới cả
     // cửa sổ. Lớp đó không theo vùng cắt nên lộ thành mảng xám quanh khung phát; tắt đi.
+    // Translate: bong bóng hỏi dịch trang nổi đè lên app. SpareRenderer: tiến trình dự phòng chỉ tốn bộ nhớ.
     let gpu = if soft { " --disable-gpu" } else { "" };
     let cmd = format!(
         "\"{}\" --app=\"{url}\" --user-data-dir=\"{}\" --window-position=-32000,-32000 --window-size={},{} \
-         --no-first-run --no-default-browser-check --disable-sync --hide-crash-restore-bubble --force-dark-mode \
-         --autoplay-policy=no-user-gesture-required --disable-features=CalculateNativeWinOcclusion,RemoveRedirectionBitmap \
+         --no-first-run --no-default-browser-check --disable-sync --hide-crash-restore-bubble --force-dark-mode --lang=vi --process-per-site \
+         --autoplay-policy=no-user-gesture-required --disable-features=CalculateNativeWinOcclusion,RemoveRedirectionBitmap,Translate,SpareRendererForSitePerProcess \
          --disable-backgrounding-occluded-windows --remote-debugging-port=0 --host-resolver-rules=\"{ONLY}\"{gpu}",
         exe.display(), profile().display(), size.0, size.1
     );

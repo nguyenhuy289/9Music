@@ -33,7 +33,7 @@ function Chup($ten) {
 }
 function Bam($x, $y) { [W.U]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 300; [W.U]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [W.U]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
 function Tinh {
-  Get-Process brave, 9Music -ErrorAction SilentlyContinue | Group-Object Name | ForEach-Object { '{0}: {1} tiến trình, {2:N0} MB' -f $_.Name, $_.Count, (($_.Group | Measure-Object WorkingSet64 -Sum).Sum / 1MB) }
+  Get-Process brave, 9Music -ErrorAction SilentlyContinue | Group-Object Name | ForEach-Object { '{0}: {1} tiến trình, riêng {2:N0} MB, tính cả phần dùng chung {3:N0} MB' -f $_.Name, $_.Count, (($_.Group | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB), (($_.Group | Measure-Object WorkingSet64 -Sum).Sum / 1MB) }
 }
 
 New-Item -ItemType Directory -Force anh | Out-Null

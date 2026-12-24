@@ -1143,7 +1143,7 @@ impl App {
             "error" => {
                 self.st = -1;
                 self.err = Some(match r.code {
-                    101 | 150 => "Chủ video này không cho phát trong app khác. Chọn bài khác nhé.".into(),
+                    101 | 150 => "YouTube không cho phát bài này trong app. Lý do hiện ở khung video phía trên; thường thì chọn bài khác là nghe được.".into(),
                     100 => "Video đã bị xoá hoặc để riêng tư.".into(),
                     c => format!("YouTube không phát được video này (mã {c})."),
                 });
